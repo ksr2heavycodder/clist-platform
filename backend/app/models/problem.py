@@ -1,4 +1,4 @@
-"""
+﻿"""
 models/problem.py – Problem, Tag, ProblemTag Models
 ======================================================
 Yahan 3 tables define hain:
@@ -127,7 +127,7 @@ class Problem(Base):
 
     # ── Classification ───────────────────────────────────
     difficulty = Column(
-        Enum(DifficultyLevel),
+        Enum(DifficultyLevel, values_callable=lambda obj: [e.value for e in obj]),
         default=DifficultyLevel.UNKNOWN,
         nullable=False,
     )
@@ -224,4 +224,5 @@ class ProblemTag(Base):
 
     def __repr__(self):
         return f"<ProblemTag problem_id={self.problem_id} tag_id={self.tag_id}>"
+
 

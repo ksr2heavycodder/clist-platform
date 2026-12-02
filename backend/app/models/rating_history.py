@@ -1,4 +1,4 @@
-"""
+﻿"""
 models/rating_history.py – Rating History Model
 =================================================
 Tracks rating over time for a coding profile.
@@ -73,4 +73,5 @@ class RatingHistory(Base):
             f"rating={self.rating} "
             f"at={self.recorded_at}>"
         )
+
 

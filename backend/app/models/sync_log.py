@@ -1,4 +1,4 @@
-"""
+﻿"""
 models/sync_log.py – Sync Log Model
 =====================================
 Audit trail for every data synchronization attempt.
@@ -101,4 +101,5 @@ class SyncLog(Base):
             f"platform={self.platform_slug!r} "
             f"status={self.status!r}>"
         )
+
 

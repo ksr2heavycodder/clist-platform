@@ -1,4 +1,4 @@
-"""
+﻿"""
 app/models/__init__.py
 ======================
 Is file ko import karne se saare models ek saath load ho jaate hain.
@@ -28,4 +28,5 @@ __all__ = [
     "RatingHistory",
     "SyncLog",
 ]
+
 

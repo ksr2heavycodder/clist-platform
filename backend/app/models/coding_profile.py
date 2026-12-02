@@ -1,4 +1,4 @@
-"""
+﻿"""
 models/coding_profile.py – CodingProfile Model
 ===============================================
 Links a CList user to their account on a coding platform.
@@ -146,4 +146,5 @@ class CodingProfile(Base):
             f"user_id={self.user_id} "
             f"username={self.platform_username!r}>"
         )
+
 

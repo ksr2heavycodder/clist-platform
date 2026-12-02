@@ -1,4 +1,4 @@
-"""
+﻿"""
 models/platform.py – Platform Model
 =====================================
 Supported coding platforms (Codeforces, LeetCode, CodeChef).
@@ -71,4 +71,5 @@ class Platform(Base):
 
     def __repr__(self):
         return f"<Platform id={self.id} slug={self.slug!r}>"
+
 

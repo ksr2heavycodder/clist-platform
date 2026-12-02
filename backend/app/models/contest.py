@@ -1,4 +1,4 @@
-"""
+﻿"""
 models/contest.py – Contest and ContestParticipation Models
 ============================================================
 Two tables:
@@ -67,7 +67,7 @@ class Contest(Base):
 
     # ── Classification ───────────────────────────────────
     contest_type = Column(
-        Enum(ContestType),
+        Enum(ContestType, values_callable=lambda obj: [e.value for e in obj]),
         default=ContestType.OTHER,
         nullable=False,
     )
@@ -184,4 +184,5 @@ class ContestParticipation(Base):
             f"rank={self.rank} "
             f"Δrating={self.rating_change}>"
         )
+
 
