@@ -1,0 +1,17 @@
+﻿fastapi
+uvicorn[standard]
+sqlalchemy
+pymysql
+cryptography
+alembic
+pydantic
+pydantic-settings
+python-jose[cryptography]
+passlib[bcrypt]
+bcrypt
+requests
+httpx
+scikit-learn
+numpy
+python-multipart
+email-validator

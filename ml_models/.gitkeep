@@ -1,0 +1,4 @@
+# ml_models directory
+# Serialized ML model files (.pkl, .joblib) will be stored here.
+# These are gitignored due to file size.
+

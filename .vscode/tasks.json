@@ -1,0 +1,13 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Verify CList backend setup",
+			"type": "shell",
+			"command": "cd /d \"k:\\coding list intelligence\\backend\" && python setup_check.py",
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		}
+	]
+}
