@@ -1,4 +1,4 @@
-"""
+﻿"""
 models/submission.py – Submission Model
 =========================================
 Records each time a user submits a solution to a problem.
@@ -81,7 +81,7 @@ class Submission(Base):
 
     # ── Submission Details ────────────────────────────────
     verdict = Column(
-        Enum(VerdictType),
+        Enum(VerdictType, values_callable=lambda obj: [e.value for e in obj]),
         default=VerdictType.UNKNOWN,
         nullable=False,
     )
@@ -134,4 +134,5 @@ class Submission(Base):
             f"verdict={self.verdict} "
             f"problem_id={self.problem_id}>"
         )
+
 
