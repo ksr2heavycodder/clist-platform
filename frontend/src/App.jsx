@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import './App.css'
 
-const API_URL = import.meta.env.VITE_API_URL || 'https://clist-platform.onrender.com'
+const API_URL = 'https://clist-platform.onrender.com'
 
 const SAMPLE_CSV_TEMPLATE = [
   'platform,title,tags,difficulty,verdict,date',
