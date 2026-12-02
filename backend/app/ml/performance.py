@@ -169,8 +169,12 @@ def _predict_for_profile(profile: CodingProfile) -> dict:
 
     # Build time-series arrays
     # X = days since first contest (integer), Y = rating
-    t0 = history[0].recorded_at
-    X = np.array([(r.recorded_at - t0).days for r in history], dtype=float)
+    # Normalize naive vs aware datetimes so MySQL (naive) and UTC-aware never clash
+    def _naive(dt: datetime) -> datetime:
+        return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+    t0 = _naive(history[0].recorded_at)
+    X = np.array([(_naive(r.recorded_at) - t0).days for r in history], dtype=float)
     Y = np.array([r.rating for r in history], dtype=float)
 
     if n >= MIN_POINTS_ML:

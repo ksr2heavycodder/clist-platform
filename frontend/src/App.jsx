@@ -1,7 +1,26 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import './App.css'
 
-const API_URL = 'https://clist-platform.onrender.com'
+const API_URL =
+  import.meta.env.VITE_API_URL || 'https://clist-platform.onrender.com'
+
+function extractErrorMessage(data, fallback = 'Something went wrong.') {
+  if (!data) return fallback
+  if (Array.isArray(data.detail)) {
+    return data.detail.map((item) => item.msg || String(item)).join(', ')
+  }
+  return data.detail || data.message || fallback
+}
+
+function formatRequestError(err, fallback = 'Unable to connect to the server.') {
+  if (err?.name === 'AbortError') {
+    return `Request timed out waiting for ${API_URL}. External platform APIs may be busy — please try again.`
+  }
+  if (err?.message === 'Failed to fetch') {
+    return `Cannot reach backend server at ${API_URL}. The server may be waking up or blocked by CORS — please retry in a few seconds.`
+  }
+  return err?.message || fallback
+}
 
 const SAMPLE_CSV_TEMPLATE = [
   'platform,title,tags,difficulty,verdict,date',
@@ -210,11 +229,7 @@ function App() {
         setToken(data.access_token)
       }
     } catch (err) {
-      const msg =
-        err.message === 'Failed to fetch'
-          ? `Cannot reach backend server at ${API_URL}. Start FastAPI (uvicorn app.main:app --reload) and try again.`
-          : err.message || 'Unable to connect to the server.'
-      setError(msg)
+      setError(formatRequestError(err, 'Unable to connect to the server.'))
     } finally {
       setSubmitting(false)
     }
@@ -274,15 +289,15 @@ function App() {
         },
       })
 
-      const data = await response.json()
+      const data = await response.json().catch(() => ({}))
 
       if (!response.ok) {
-        throw new Error(data.detail || 'Failed to load profiles')
+        throw new Error(extractErrorMessage(data, 'Failed to load profiles'))
       }
 
       setProfiles(Array.isArray(data) ? data : data.profiles || [])
     } catch (err) {
-      setProfileError(err.message)
+      setProfileError(formatRequestError(err, 'Failed to load profiles'))
     } finally {
       setProfilesLoading(false)
     }
@@ -315,7 +330,9 @@ function App() {
         setAiRecData(await response.json())
       }
     } catch (err) {
-      setAnalyticsError(err.message || 'Failed to load AI recommendations')
+      setAnalyticsError(
+        formatRequestError(err, 'Failed to load AI recommendations')
+      )
     } finally {
       setRecLoading(false)
     }
@@ -359,7 +376,7 @@ function App() {
 
       await fetchRecommendations(recFilters)
     } catch (err) {
-      setAnalyticsError(err.message || 'Failed to load analytics data')
+      setAnalyticsError(formatRequestError(err, 'Failed to load analytics data'))
     } finally {
       setAnalyticsLoading(false)
     }
@@ -411,13 +428,21 @@ function App() {
         body: JSON.stringify(payload),
       })
 
-      const data = await response.json()
+      const data = await response.json().catch(() => ({}))
 
       if (!response.ok) {
-        throw new Error(data.detail || 'Failed to connect profile')
+        throw new Error(extractErrorMessage(data, 'Failed to connect profile'))
       }
 
-      setProfileSuccess('Profile connected successfully!')
+      if (data.sync_error) {
+        setProfileSuccess(
+          `Profile @${data.platform_username} connected. Note: ${data.sync_error}`
+        )
+      } else {
+        setProfileSuccess(
+          `Profile @${data.platform_username} connected successfully!`
+        )
+      }
 
       setProfileForm({
         platform: 'codeforces',
@@ -431,7 +456,7 @@ function App() {
       await fetchProfiles()
       await fetchIntelligenceData()
     } catch (err) {
-      setProfileError(err.message)
+      setProfileError(formatRequestError(err, 'Failed to connect profile'))
     } finally {
       setProfileSubmitting(false)
     }
@@ -485,10 +510,10 @@ function App() {
         }
       )
 
-      const data = await response.json()
+      const data = await response.json().catch(() => ({}))
 
       if (!response.ok) {
-        throw new Error(data.detail || 'Profile sync failed')
+        throw new Error(extractErrorMessage(data, 'Profile sync failed'))
       }
 
       const subsCount = data.submissions_fetched ?? 0
@@ -504,7 +529,7 @@ function App() {
       await fetchProfiles()
       await fetchIntelligenceData()
     } catch (err) {
-      setProfileError(err.message)
+      setProfileError(formatRequestError(err, 'Profile sync failed'))
     } finally {
       setSyncingProfileId(null)
     }
@@ -552,7 +577,9 @@ function App() {
       const data = await response.json().catch(() => ({}))
 
       if (!response.ok) {
-        throw new Error(data.detail || 'Failed to import CSV submissions.')
+        throw new Error(
+          extractErrorMessage(data, 'Failed to import CSV submissions.')
+        )
       }
 
       setCsvSuccess(
@@ -564,7 +591,7 @@ function App() {
       await fetchProfiles()
       await fetchIntelligenceData()
     } catch (err) {
-      setCsvError(err.message || 'Failed to upload CSV file.')
+      setCsvError(formatRequestError(err, 'Failed to upload CSV file.'))
     } finally {
       setCsvUploading(false)
     }
@@ -603,16 +630,13 @@ function App() {
 
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
-        const msg = Array.isArray(data.detail)
-          ? data.detail.map((item) => item.msg).join(', ')
-          : data.detail || 'Failed to update profile.'
-        throw new Error(msg)
+        throw new Error(extractErrorMessage(data, 'Failed to update profile.'))
       }
 
       setUser(data)
       setSettingsSuccess('Profile details updated successfully!')
     } catch (err) {
-      setSettingsError(err.message || 'Unable to update profile.')
+      setSettingsError(formatRequestError(err, 'Unable to update profile.'))
     } finally {
       setSettingsSaving(false)
     }
@@ -657,10 +681,9 @@ function App() {
 
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
-        const msg = Array.isArray(data.detail)
-          ? data.detail.map((item) => item.msg).join(', ')
-          : data.detail || 'Failed to change password.'
-        throw new Error(msg)
+        throw new Error(
+          extractErrorMessage(data, 'Failed to change password.')
+        )
       }
 
       setPasswordSuccess(data.message || 'Password updated successfully!')
@@ -670,7 +693,7 @@ function App() {
         confirm_password: '',
       })
     } catch (err) {
-      setPasswordError(err.message || 'Unable to change password.')
+      setPasswordError(formatRequestError(err, 'Unable to change password.'))
     } finally {
       setPasswordSaving(false)
     }
@@ -1370,10 +1393,22 @@ function App() {
                                 </h4>
                                 <small>
                                   Status: {profile.sync_status}
+                                  {profile.is_verified ? ' (Verified)' : ' (Manual / Unverified)'}
                                   {profile.rating_title
                                     ? ` · ${profile.rating_title}`
                                     : ''}
                                 </small>
+                                {profile.sync_error && (
+                                  <small
+                                    style={{
+                                      display: 'block',
+                                      color: '#f5cd79',
+                                      marginTop: 4,
+                                    }}
+                                  >
+                                    {profile.sync_error}
+                                  </small>
+                                )}
                               </div>
                             </div>
 

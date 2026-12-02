@@ -38,15 +38,25 @@ DATABASE_URL = (
 # ─────────────────────────────────────────────────────────────
 # ENGINE
 # ─────────────────────────────────────────────────────────────
-# engine = actual connection to MySQL.
-# pool_pre_ping=True, connect_args=dict(ssl=dict(ssl=dict())) → SQLAlchemy checks if connection is alive
-#   before using it. Important for long-running apps.
-# pool_recycle=3600 → recycle connections every 1 hour to avoid
-#   "MySQL server has gone away" errors.
+# Enable SSL automatically for cloud MySQL (e.g. Aiven) unless DB_SSL=False,
+# while allowing local non-SSL MySQL when DB_HOST is localhost/127.0.0.1.
+_use_ssl = (
+    settings.DB_SSL
+    if settings.DB_SSL is not None
+    else settings.DB_HOST not in ("localhost", "127.0.0.1", "")
+)
+_connect_args: dict = {"connect_timeout": 10}
+if _use_ssl:
+    _connect_args["ssl"] = {}
+
 engine = create_engine(
     DATABASE_URL,
-    pool_pre_ping=True, connect_args=dict(ssl=dict(ssl=dict())),
-    pool_recycle=3600,
+    pool_pre_ping=True,
+    pool_recycle=280,
+    pool_size=5,
+    max_overflow=10,
+    pool_timeout=30,
+    connect_args=_connect_args,
     echo=settings.DEBUG,  # Print SQL queries in debug mode
 )
 
@@ -111,7 +121,7 @@ def test_connection() -> bool:
             result = conn.execute(text("SELECT 1"))
             result.fetchone()
         return True
-    except OperationalError as e:
+    except Exception as e:
         print(f"❌ Database connection failed: {e}")
         return False
 

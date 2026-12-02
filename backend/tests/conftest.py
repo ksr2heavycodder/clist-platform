@@ -1,4 +1,4 @@
-"""
+﻿"""
 tests/conftest.py – Shared Test Fixtures
 =========================================
 conftest.py kya hota hai?
@@ -38,7 +38,7 @@ os.environ.setdefault("DB_PASSWORD", "")
 os.environ.setdefault("DB_NAME", "clist_test")
 
 from app.database import Base, get_db
-from app.main import app
+from app.main import app as fastapi_app
 import app.models  # noqa – register all models
 
 # ─────────────────────────────────────────────────────────────
@@ -115,7 +115,7 @@ def client(db_session: Session) -> Generator[TestClient, None, None]:
     Dependency Override kya hota hai?
       - FastAPI mein hum production dependency (MySQL) ko
         test dependency (SQLite) se replace kar sakte hain.
-      - app.dependency_overrides[get_db] = override_get_db
+      - fastapi_app.dependency_overrides[get_db] = override_get_db
       - Ab saare routes test DB use karenge.
     """
     def override_get_db():
@@ -124,10 +124,10 @@ def client(db_session: Session) -> Generator[TestClient, None, None]:
         finally:
             pass  # Session cleanup handled by db_session fixture
 
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as test_client:
+    fastapi_app.dependency_overrides[get_db] = override_get_db
+    with TestClient(fastapi_app) as test_client:
         yield test_client
-    app.dependency_overrides.clear()
+    fastapi_app.dependency_overrides.clear()
 
 
 @pytest.fixture()
@@ -175,3 +175,4 @@ def auth_headers(auth_token: str) -> dict:
     Use: client.get("/api/auth/me", headers=auth_headers)
     """
     return {"Authorization": f"Bearer {auth_token}"}
+

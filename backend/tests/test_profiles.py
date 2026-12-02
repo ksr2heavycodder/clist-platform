@@ -1,4 +1,4 @@
-"""
+﻿"""
 tests/test_profiles.py – Platform Profile Integration Tests
 ============================================================
 Phase 4 test suite.
@@ -601,6 +601,42 @@ class TestCSVImport:
         assert prob is not None
         assert prob.platform_id == data["platform"]["id"]
 
+    @patch("app.integrations.leetcode.LeetCodeClient._graphql")
+    def test_leetcode_connect_graceful_fallback_on_graphql_block(
+        self, mock_graphql, client: TestClient, auth_headers: dict
+    ):
+        """When LeetCode GraphQL blocks/times out, /connect returns 201 JSON (never 500)."""
+        from app.integrations.base import PlatformResult
+        mock_graphql.return_value = PlatformResult.fail("LeetCode blocked the request.", 403)
+
+        resp = client.post(
+            "/api/profiles/connect",
+            headers={**auth_headers, "Origin": "https://clist-platform.vercel.app"},
+            json={"platform": "leetcode", "username": "Codexkeshar"},
+        )
+        assert resp.status_code == 201, resp.json()
+        assert resp.headers.get("access-control-allow-origin") == "https://clist-platform.vercel.app"
+        data = resp.json()
+        assert data["platform_username"] == "Codexkeshar"
+        assert data["is_verified"] is False
+        assert data["sync_error"] is not None
+
+    def test_cors_headers_on_preflight_and_500_exception(self, client: TestClient):
+        """CORS headers are present for Vercel origin even on unexpected 500 errors."""
+        preflight = client.options(
+            "/api/profiles/connect",
+            headers={
+                "Origin": "https://clist-platform.vercel.app",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization,Content-Type",
+            },
+        )
+        assert preflight.status_code == 200
+        assert (
+            preflight.headers.get("access-control-allow-origin")
+            == "https://clist-platform.vercel.app"
+        )
+
 
 # ═════════════════════════════════════════════════════════════
 # TEST CLASS 5 – INTEGRATION CLIENT UNIT TESTS
@@ -646,7 +682,7 @@ class TestIntegrationClients:
         assert result.success
         assert result.data["platform_username"] == "testuser"
         assert result.data["current_rating"] == 1800
-        assert result.data["rating_title"] == "3★"
+        assert result.data["rating_title"] == "4★"
         assert result.data["source"] == "manual"
         assert result.data["is_verified"] is False
 

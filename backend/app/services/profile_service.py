@@ -27,8 +27,9 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.models.coding_profile import CodingProfile
 from app.models.platform import Platform
@@ -44,6 +45,57 @@ from app.integrations.base import PlatformResult
 logger = logging.getLogger(__name__)
 
 
+DEFAULT_PLATFORMS = (
+    ("Codeforces", "codeforces", "https://codeforces.com", "https://codeforces.com/api", True),
+    ("LeetCode", "leetcode", "https://leetcode.com", "https://leetcode.com/graphql", True),
+    ("CodeChef", "codechef", "https://www.codechef.com", None, False),
+    ("GeeksforGeeks", "geeksforgeeks", "https://www.geeksforgeeks.org", None, False),
+)
+
+
+def seed_default_platforms(db: Session) -> None:
+    """Ensure core coding platforms exist in DB (safe for fresh Aiven/MySQL DBs)."""
+    changed = False
+    for name, slug, base_url, api_url, supports_api in DEFAULT_PLATFORMS:
+        exists = db.query(Platform).filter(Platform.slug == slug).first()
+        if not exists:
+            db.add(
+                Platform(
+                    name=name,
+                    slug=slug,
+                    base_url=base_url,
+                    api_base_url=api_url,
+                    is_active=True,
+                    supports_api=supports_api,
+                )
+            )
+            changed = True
+    if changed:
+        db.commit()
+
+
+def _ensure_platform(db: Session, platform_slug: str) -> Optional[Platform]:
+    """Return Platform row by slug, auto-creating known platforms if DB wasn't seeded."""
+    platform = db.query(Platform).filter(Platform.slug == platform_slug).first()
+    if platform:
+        return platform
+
+    for name, slug, base_url, api_url, supports_api in DEFAULT_PLATFORMS:
+        if slug == platform_slug:
+            platform = Platform(
+                name=name,
+                slug=slug,
+                base_url=base_url,
+                api_base_url=api_url,
+                is_active=True,
+                supports_api=supports_api,
+            )
+            db.add(platform)
+            db.flush()
+            return platform
+    return None
+
+
 # ─────────────────────────────────────────────────────────────
 # CONNECT PROFILE
 # ─────────────────────────────────────────────────────────────
@@ -57,14 +109,11 @@ def connect_profile(
     
     Steps:
       1. Platform slug validate karo
-      2. Platform DB record dhundho
+      2. Platform DB record dhundho (or auto-seed if fresh cloud DB)
       3. Duplicate check: (user_id, platform_id) unique hona chahiye
-      4. Platform-specific verification:
-         - Codeforces → official API se verify
-         - LeetCode   → GraphQL try, fallback to manual
-         - CodeChef   → manual entry
+      4. Platform-specific verification (wrapped safely so external errors fall back cleanly)
       5. CodingProfile DB mein save karo
-      6. Background: rating history + submissions fetch karo
+      6. Rating history + submissions fetch/save karo
       7. SyncLog record karo
     """
     platform_slug = payload.platform.lower()
@@ -77,13 +126,12 @@ def connect_profile(
                    f"Supported: {SUPPORTED_PLATFORMS}",
         )
 
-    # Step 2: Get Platform from DB (seeded in Phase 2)
-    platform = db.query(Platform).filter(Platform.slug == platform_slug).first()
+    # Step 2: Get or auto-create Platform from DB
+    platform = _ensure_platform(db, platform_slug)
     if not platform:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Platform '{platform_slug}' not found in database. "
-                   "Run schema.sql seed data first.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Platform '{platform_slug}' is not supported.",
         )
 
     # Step 3: Duplicate check
@@ -101,13 +149,24 @@ def connect_profile(
             ),
         )
 
-    # Step 4: Platform-specific verification & data fetch
+    # Step 4: Platform-specific verification & data fetch (never raise unhandled exceptions)
     sync_start = time.monotonic()
-    platform_data, is_verified, sync_error = _verify_and_fetch(
-        platform_slug=platform_slug,
-        username=payload.username,
-        manual_data=payload.manual_data,
-    )
+    try:
+        platform_data, is_verified, sync_error = _verify_and_fetch(
+            platform_slug=platform_slug,
+            username=payload.username,
+            manual_data=payload.manual_data,
+        )
+    except Exception as exc:
+        logger.error(
+            f"Unexpected error fetching {platform_slug} profile '{payload.username}': {exc}",
+            exc_info=True,
+        )
+        platform_data = None
+        is_verified = False
+        sync_error = (
+            f"Auto-fetch failed ({exc}). Profile saved; you can sync later or use manual/CSV import."
+        )
     sync_duration_ms = int((time.monotonic() - sync_start) * 1000)
 
     # Step 5: Create CodingProfile record
@@ -142,19 +201,23 @@ def connect_profile(
         db.commit()
         db.refresh(profile)
 
-        # Step 7: Log sync
-        _log_sync(
-            db=db,
-            user_id=user.id,
-            profile_id=profile.id,
-            platform_slug=platform_slug,
-            sync_type="initial",
-            success=is_verified,
-            error=sync_error,
-            submissions_fetched=submissions_saved,
-            ratings_fetched=ratings_saved,
-            duration_ms=sync_duration_ms,
-        )
+        # Step 7: Log sync (best-effort; never fail profile connect if logging fails)
+        try:
+            _log_sync(
+                db=db,
+                user_id=user.id,
+                profile_id=profile.id,
+                platform_slug=platform_slug,
+                sync_type="initial",
+                success=is_verified,
+                error=sync_error,
+                submissions_fetched=submissions_saved,
+                ratings_fetched=ratings_saved,
+                duration_ms=sync_duration_ms,
+            )
+        except Exception as log_exc:
+            db.rollback()
+            logger.warning(f"Non-fatal SyncLog write error: {log_exc}")
 
         logger.info(
             f"Profile connected: user={user.id} platform={platform_slug} "
@@ -168,6 +231,13 @@ def connect_profile(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Profile already exists or database constraint violated.",
+        )
+    except SQLAlchemyError as e:
+        db.rollback()
+        logger.error(f"Database error connecting profile: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error while saving profile. Please try again.",
         )
 
 
@@ -296,12 +366,14 @@ def _build_profile(
         profile.profile_url = platform_data.get("profile_url")
         profile.current_rating = platform_data.get("current_rating")
         profile.max_rating = platform_data.get("max_rating")
-        profile.rating_title = platform_data.get("rating_title")
+        rating_title = platform_data.get("rating_title")
+        profile.rating_title = rating_title[:50] if rating_title else None
         profile.global_rank = platform_data.get("global_rank")
         profile.country_rank = platform_data.get("country_rank")
         profile.problems_solved = platform_data.get("problems_solved") or 0
         profile.total_submissions = platform_data.get("total_submissions") or 0
-        profile.acceptance_rate = platform_data.get("acceptance_rate")
+        acc_rate = platform_data.get("acceptance_rate")
+        profile.acceptance_rate = str(acc_rate)[:10] if acc_rate else None
         profile.contests_participated = platform_data.get("contests_participated") or 0
 
     return profile
@@ -316,7 +388,7 @@ def _save_rating_history(
     history: list,
 ) -> int:
     """
-    CF rating history ko rating_history table mein save karo.
+    CF/LC rating history ko rating_history table mein save karo.
     
     Deduplication: same profile_id + recorded_at already exists → skip.
     
@@ -339,12 +411,13 @@ def _save_rating_history(
         if exists:
             continue
 
+        contest_name = entry.get("contest_name")
         rh = RatingHistory(
             coding_profile_id=profile_id,
             rating=entry.get("rating", 0),
             rating_change=entry.get("rating_change"),
             rank=entry.get("rank"),
-            contest_name=entry.get("contest_name"),
+            contest_name=str(contest_name)[:255] if contest_name else None,
             recorded_at=recorded_at,
         )
         db.add(rh)
@@ -410,7 +483,8 @@ def _save_submissions(
     saved = 0
 
     for sub in submissions:
-        platform_sub_id = sub.get("platform_submission_id")
+        raw_sub_id = sub.get("platform_submission_id")
+        platform_sub_id = str(raw_sub_id)[:100] if raw_sub_id else None
 
         # Deduplication: skip if already imported
         if platform_sub_id:
@@ -426,13 +500,14 @@ def _save_submissions(
 
         # Map verdict string → VerdictType enum
         verdict = _normalize_verdict(sub.get("verdict", "UNKNOWN"))
+        raw_lang = sub.get("language")
 
         submission = Submission(
             coding_profile_id=profile_id,
             problem_id=problem.id if problem else None,
             platform_submission_id=platform_sub_id,
             verdict=verdict,
-            language=sub.get("language"),
+            language=str(raw_lang)[:50] if raw_lang else None,
             runtime_ms=sub.get("runtime_ms"),
             memory_kb=sub.get("memory_kb"),
             is_in_contest=sub.get("is_in_contest", False),
@@ -483,9 +558,10 @@ def _get_or_create_problem(
     Platform problem ID se Problem record dhundho ya banao.
     Problem.platform_id aur Tags bhi create/link karo.
     """
-    problem_platform_id = sub.get("problem_platform_id")
-    if not problem_platform_id:
+    raw_prob_id = sub.get("problem_platform_id")
+    if not raw_prob_id:
         return None
+    problem_platform_id = str(raw_prob_id)[:50]
 
     problem = None
     if platform_id is not None:
@@ -504,9 +580,10 @@ def _get_or_create_problem(
 
     if not problem:
         difficulty, difficulty_rating = _map_difficulty(sub)
+        raw_title = sub.get("problem_title") or "Unknown"
 
         problem = Problem(
-            title=sub.get("problem_title", "Unknown"),
+            title=str(raw_title)[:255],
             platform_id=platform_id,
             platform_problem_id=problem_platform_id,
             difficulty=difficulty,
@@ -516,15 +593,17 @@ def _get_or_create_problem(
         db.add(problem)
         db.flush()  # Get problem.id
 
-    # Create/link tags (also enriches existing problems if tags were missing)
+    # Create/link tags (check both slug and name uniqueness to avoid MySQL IntegrityError)
     for tag_name in sub.get("problem_tags", []):
-        clean_name = str(tag_name).strip()
+        clean_name = str(tag_name).strip()[:100]
         if not clean_name:
             continue
-        tag_slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-")
+        tag_slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-")[:100]
         if not tag_slug:
             continue
-        tag = db.query(Tag).filter(Tag.slug == tag_slug).first()
+        tag = db.query(Tag).filter(
+            or_(Tag.slug == tag_slug, Tag.name == clean_name)
+        ).first()
         if not tag:
             tag = Tag(
                 name=clean_name,
@@ -568,27 +647,49 @@ def sync_profile(db: Session, user: User, profile_id: int) -> SyncResponse:
         Platform.id == profile.platform_id
     ).first()
     platform_slug = platform.slug if platform else "unknown"
+    platform_label = platform.name if platform else platform_slug
+
+    # Manual-only platforms (CodeChef / GeeksforGeeks) have no public API to sync
+    if platform_slug in ("codechef", "geeksforgeeks"):
+        return SyncResponse(
+            profile_id=profile.id,
+            platform=platform_slug,
+            status=profile.sync_status or "manual",
+            submissions_fetched=0,
+            ratings_fetched=0,
+            message=(
+                f"{platform_label} has no public API; existing manual/CSV stats preserved. "
+                "Use Bulk CSV Import to add submissions."
+            ),
+            synced_at=datetime.now(timezone.utc),
+        )
 
     sync_start = time.monotonic()
-    platform_data, is_verified, sync_error = _verify_and_fetch(
-        platform_slug=platform_slug,
-        username=profile.platform_username,
-        manual_data=None,
-    )
+    try:
+        platform_data, is_verified, sync_error = _verify_and_fetch(
+            platform_slug=platform_slug,
+            username=profile.platform_username,
+            manual_data=None,
+        )
+    except Exception as exc:
+        logger.error(f"Unexpected error syncing {platform_slug}: {exc}", exc_info=True)
+        platform_data, is_verified, sync_error = None, False, f"Sync error: {exc}"
     sync_duration_ms = int((time.monotonic() - sync_start) * 1000)
 
     ratings_saved = 0
     submissions_saved = 0
 
     if platform_data:
-        # Update profile stats
+        # Update profile stats (with safe column lengths)
         profile.current_rating = platform_data.get("current_rating", profile.current_rating)
         profile.max_rating = platform_data.get("max_rating", profile.max_rating)
-        profile.rating_title = platform_data.get("rating_title", profile.rating_title)
+        rating_title = platform_data.get("rating_title", profile.rating_title)
+        profile.rating_title = str(rating_title)[:50] if rating_title else None
         profile.global_rank = platform_data.get("global_rank", profile.global_rank)
         profile.problems_solved = platform_data.get("problems_solved") or profile.problems_solved
         profile.total_submissions = platform_data.get("total_submissions") or profile.total_submissions
-        profile.acceptance_rate = platform_data.get("acceptance_rate", profile.acceptance_rate)
+        acc_rate = platform_data.get("acceptance_rate", profile.acceptance_rate)
+        profile.acceptance_rate = str(acc_rate)[:10] if acc_rate else None
         profile.contests_participated = platform_data.get("contests_participated") or profile.contests_participated
         profile.is_verified = is_verified
         profile.last_synced_at = datetime.now(timezone.utc)
@@ -611,20 +712,23 @@ def sync_profile(db: Session, user: User, profile_id: int) -> SyncResponse:
 
     db.commit()
 
-    _log_sync(
-        db=db,
-        user_id=user.id,
-        profile_id=profile.id,
-        platform_slug=platform_slug,
-        sync_type="auto",
-        success=bool(platform_data),
-        error=sync_error,
-        submissions_fetched=submissions_saved,
-        ratings_fetched=ratings_saved,
-        duration_ms=sync_duration_ms,
-    )
+    try:
+        _log_sync(
+            db=db,
+            user_id=user.id,
+            profile_id=profile.id,
+            platform_slug=platform_slug,
+            sync_type="auto",
+            success=bool(platform_data),
+            error=sync_error,
+            submissions_fetched=submissions_saved,
+            ratings_fetched=ratings_saved,
+            duration_ms=sync_duration_ms,
+        )
+    except Exception as log_exc:
+        db.rollback()
+        logger.warning(f"Non-fatal SyncLog write error: {log_exc}")
 
-    platform_label = platform.name if platform else platform_slug
     return SyncResponse(
         profile_id=profile.id,
         platform=platform_slug,

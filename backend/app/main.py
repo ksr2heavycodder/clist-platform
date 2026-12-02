@@ -1,4 +1,4 @@
-﻿"""
+"""
 main.py – CList FastAPI Application Entry Point
 ================================================
 Yeh file puri FastAPI application ka starting point hai.
@@ -17,13 +17,15 @@ Is file mein hum:
 """
 
 import logging
+import re
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import settings
-from app.database import engine, test_connection, Base
+from app.database import engine, test_connection, Base, SessionLocal
 
 # ─────────────────────────────────────────────────────────────
 # LOGGING SETUP
@@ -64,8 +66,17 @@ async def lifespan(app: FastAPI):
         import app.models  # noqa: F401 – imports all models so Base knows them
         Base.metadata.create_all(bind=engine)
         logger.info("✅ Database tables verified/created")
+
+        # Seed default platforms so fresh cloud DBs (e.g. Aiven defaultdb) work immediately
+        from app.services.profile_service import seed_default_platforms
+        db = SessionLocal()
+        try:
+            seed_default_platforms(db)
+            logger.info("✅ Default platforms verified/seeded")
+        finally:
+            db.close()
     except Exception as e:
-        logger.error(f"❌ Failed to create tables: {e}")
+        logger.error(f"❌ Failed to create/seed tables: {e}")
 
     yield  # ← Application runs here
 
@@ -91,19 +102,55 @@ app = FastAPI(
 
 
 # ─────────────────────────────────────────────────────────────
-# CORS MIDDLEWARE
+# CORS MIDDLEWARE + GLOBAL EXCEPTION HANDLER
 # ─────────────────────────────────────────────────────────────
-# CORS = Cross-Origin Resource Sharing
-# Browser security rule hai: ek origin (localhost:5173) doosre
-# origin (localhost:8000) ko request tab hi kar sakta hai jab
-# server explicitly allow kare.
+ALLOWED_ORIGINS = sorted(
+    set(
+        settings.cors_origins_list
+        + [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "https://clist-platform.vercel.app",
+        ]
+    )
+)
+VERCEL_PREVIEW_REGEX = r"^https://clist-platform(-[a-zA-Z0-9-]+)?\.vercel\.app$"
+
+
+def _cors_headers_for_request(request: Request) -> dict[str, str]:
+    origin = request.headers.get("origin", "")
+    if origin in ALLOWED_ORIGINS or (origin and re.match(VERCEL_PREVIEW_REGEX, origin)):
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Methods": "*",
+            "Access-Control-Allow-Headers": "*",
+        }
+    return {}
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://clist-platform.vercel.app"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=VERCEL_PREVIEW_REGEX,
     allow_credentials=True,          # Cookies / Authorization header allow
     allow_methods=["*"],             # GET, POST, PUT, DELETE, etc.
     allow_headers=["*"],             # Content-Type, Authorization, etc.
 )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """
+    Ensure unhandled server errors return clean JSON with CORS headers
+    so the frontend never receives an opaque CORS/Failed-to-fetch error.
+    """
+    logger.exception(f"Unhandled error on {request.method} {request.url.path}: {exc}")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error. Please try again."},
+        headers=_cors_headers_for_request(request),
+    )
 
 
 # ─────────────────────────────────────────────────────────────

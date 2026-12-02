@@ -9,6 +9,7 @@ Pydantic BaseSettings kya karta hai?
   - Missing required variables pe clear error deta hai.
 """
 
+from typing import Optional
 from pydantic_settings import BaseSettings
 from pydantic import Field
 from functools import lru_cache
@@ -33,6 +34,7 @@ class Settings(BaseSettings):
     DB_USER: str = "root"
     DB_PASSWORD: str = ""
     DB_NAME: str = "clist_db"
+    DB_SSL: Optional[bool] = None  # Auto-enabled for remote hosts (e.g. Aiven)
 
     # ── JWT ──────────────────────────────────────────────
     SECRET_KEY: str = Field(..., min_length=32)  # Required, min 32 chars
@@ -43,7 +45,8 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = (
         "http://localhost:5173,http://127.0.0.1:5173,"
         "http://localhost:5174,http://127.0.0.1:5174,"
-        "http://localhost:3000,http://127.0.0.1:3000"
+        "http://localhost:3000,http://127.0.0.1:3000,"
+        "https://clist-platform.vercel.app"
     )
 
     # ── Platform APIs ────────────────────────────────────

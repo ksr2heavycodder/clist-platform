@@ -413,8 +413,16 @@ async def csv_import(
     }
     ```
     """
-    # Validate file type
-    if file.content_type not in ("text/csv", "text/plain", "application/csv"):
+    # Validate file type (Windows browsers often report CSV as application/vnd.ms-excel)
+    is_csv_ext = (file.filename or "").lower().endswith(".csv")
+    allowed_types = (
+        "text/csv",
+        "text/plain",
+        "application/csv",
+        "application/vnd.ms-excel",
+        "application/octet-stream",
+    )
+    if file.content_type not in allowed_types and not is_csv_ext:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail="Only CSV files are accepted (text/csv).",
@@ -447,8 +455,9 @@ async def csv_import(
     profiles_data = parse_result.data["profiles"]
     csv_errors = parse_result.data["errors"]
 
-    # Get CodeChef platform record
-    platform = db.query(Platform).filter(Platform.slug == "codechef").first()
+    # Get or auto-create CodeChef platform record
+    from app.services.profile_service import _ensure_platform
+    platform = _ensure_platform(db, "codechef")
     if not platform:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

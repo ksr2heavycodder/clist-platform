@@ -6,10 +6,13 @@ submissions (with topic tags) via LeetCode's public GraphQL endpoint.
 """
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from app.integrations.base import BaseIntegration, PlatformResult
 
@@ -109,7 +112,8 @@ class LeetCodeClient(BaseIntegration):
     PLATFORM_SLUG = "leetcode"
     BASE_URL = "https://leetcode.com"
     GRAPHQL_URL = "https://leetcode.com/graphql"
-    RATE_LIMIT_INTERVAL = 1.0
+    TIMEOUT = 6
+    RATE_LIMIT_INTERVAL = 0.25
 
     def __init__(self):
         super().__init__()
@@ -118,6 +122,24 @@ class LeetCodeClient(BaseIntegration):
             "Referer": "https://leetcode.com",
             "Origin": "https://leetcode.com",
         })
+
+    def _build_session(self) -> requests.Session:
+        """Use fast fail-safe retry policy so Render's 30s timeout is never exceeded."""
+        session = requests.Session()
+        retry = Retry(
+            total=1,
+            backoff_factor=0.3,
+            status_forcelist=[502, 503, 504],
+            allowed_methods=["GET", "POST"],
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        session.headers.update({
+            "User-Agent": "Mozilla/5.0 (compatible; CList-Platform/1.0)",
+            "Accept": "application/json",
+        })
+        return session
 
     def _graphql(self, query: str, variables: dict) -> PlatformResult:
         self.rate_limiter.wait()
@@ -168,15 +190,17 @@ class LeetCodeClient(BaseIntegration):
                     status_code=404,
                 )
 
-            profile = matched.get("profile", {})
-            submit_stats = matched.get("submitStats", {})
+            profile = matched.get("profile") or {}
+            submit_stats = matched.get("submitStats") or {}
             ac_counts = {
                 s["difficulty"]: s["count"]
-                for s in submit_stats.get("acSubmissionNum", [])
+                for s in (submit_stats.get("acSubmissionNum") or [])
+                if isinstance(s, dict) and "difficulty" in s and "count" in s
             }
             total_counts = {
                 s["difficulty"]: s["submissions"]
-                for s in submit_stats.get("totalSubmissionNum", [])
+                for s in (submit_stats.get("totalSubmissionNum") or [])
+                if isinstance(s, dict) and "difficulty" in s and "submissions" in s
             }
 
             problems_solved = ac_counts.get("All", 0)
@@ -209,13 +233,15 @@ class LeetCodeClient(BaseIntegration):
                 "submissions": [],
             }
 
-            # 1. Fetch contest rating + history
+            # 1. Fetch contest rating + history (best-effort)
             contest_result = self._get_contest_info(username)
             if contest_result.success:
                 normalized.update(contest_result.data)
 
-            # 2. Fetch recent AC submissions + tags
-            subs = self._get_recent_submissions_with_tags(username, limit=25)
+            # 2. Fetch recent AC submissions + tags (capped to stay fast on Render)
+            subs = self._get_recent_submissions_with_tags(
+                username, limit=10, time_budget_seconds=8.0
+            )
             normalized["submissions"] = subs
 
             logger.info(
@@ -287,9 +313,13 @@ class LeetCodeClient(BaseIntegration):
             return PlatformResult.fail("Could not fetch contest info")
 
     def _get_recent_submissions_with_tags(
-        self, username: str, limit: int = 25
+        self,
+        username: str,
+        limit: int = 10,
+        time_budget_seconds: float = 8.0,
     ) -> list[dict]:
         """Fetch recent accepted submissions and enrich each with difficulty + topic tags."""
+        deadline = time.monotonic() + time_budget_seconds
         res = self._graphql(
             LC_RECENT_SUBMISSIONS_QUERY,
             variables={"username": username, "limit": limit},
@@ -315,7 +345,7 @@ class LeetCodeClient(BaseIntegration):
                 continue
 
             if slug not in tag_cache:
-                if not rate_limited:
+                if not rate_limited and time.monotonic() < deadline:
                     q_res = self._graphql(
                         LC_QUESTION_DETAIL_QUERY,
                         variables={"titleSlug": slug},
