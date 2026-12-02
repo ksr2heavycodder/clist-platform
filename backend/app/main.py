@@ -1,4 +1,4 @@
-"""
+﻿"""
 main.py – CList FastAPI Application Entry Point
 ================================================
 Yeh file puri FastAPI application ka starting point hai.
@@ -99,7 +99,7 @@ app = FastAPI(
 # server explicitly allow kare.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "https://clist-platform.vercel.app"],
     allow_credentials=True,          # Cookies / Authorization header allow
     allow_methods=["*"],             # GET, POST, PUT, DELETE, etc.
     allow_headers=["*"],             # Content-Type, Authorization, etc.
