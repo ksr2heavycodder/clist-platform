@@ -39,13 +39,13 @@ DATABASE_URL = (
 # ENGINE
 # ─────────────────────────────────────────────────────────────
 # engine = actual connection to MySQL.
-# pool_pre_ping=True → SQLAlchemy checks if connection is alive
+# pool_pre_ping=True, connect_args=dict(ssl=dict(ssl=dict())) → SQLAlchemy checks if connection is alive
 #   before using it. Important for long-running apps.
 # pool_recycle=3600 → recycle connections every 1 hour to avoid
 #   "MySQL server has gone away" errors.
 engine = create_engine(
     DATABASE_URL,
-    pool_pre_ping=True,
+    pool_pre_ping=True, connect_args=dict(ssl=dict(ssl=dict())),
     pool_recycle=3600,
     echo=settings.DEBUG,  # Print SQL queries in debug mode
 )
